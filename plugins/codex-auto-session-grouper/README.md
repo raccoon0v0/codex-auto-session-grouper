@@ -1,12 +1,13 @@
 # Codex Automatic Session Grouping · Codex 自动会话分组
 
-一个面向 **OpenAI Codex** 的本地插件：在新会话首轮结束后，自动调用**你在 Codex 里已经接好的模型**判断主题，复用已有分组，按需创建新分组，并在 CLI/技能里查看、移动或取消分组。
+一个面向 **OpenAI Codex** 的插件：在新会话首轮结束后，自动调用**你在 Codex 里已经接好的模型**判断主题，复用已有主题，按需创建新分区，并把结果同步为 **Codex 原生侧栏 Thread Sections**。也可以从 Codex 技能或 CLI 查看、移动或取消分组。
 
-> 与 DSH 版的关系：DSH 版直接读写 `dsh-session-grove` 的侧栏自由分组；Codex 目前没有向第三方插件开放同等的原生分组侧栏 API，所以这里是 **Codex 的本地主题分组层**：自动分类、持久化分组和技能/CLI 管理与 DSH 版对应，但不会修改 Codex 的数据库，也不会把组显示成 Codex 原生侧栏。
+> 原生分组：Codex 0.177 的 app-server 已提供持久化的 `threadSection/*` 与 `thread/section/move` 接口。本插件通过这套官方协议创建真实侧栏分区、设置分区名称/图标/颜色，并把会话移入对应分区；不是网页看板，也不是给标题加前缀。首次同步后若 Codex 窗口仍显示旧的“最近”列表，重启一次 Codex 桌面端即可重新读取分区（桌面端会缓存会话列表）。
 
 ## 核心特性
 
 - **GPT / Codex 模型直通**：分类器在后台运行 `codex exec --ephemeral`，使用与当前 Codex 同一份 `config.toml`、同一登录态/API Key、同一 provider/base URL，并把 Stop 事件里当前会话使用的 `model` 透传给子调用。用户接到 Codex 的 OpenAI GPT 模型无需再填一次密钥；其他 Codex 支持的 provider 同样工作。
+- **真实 Codex 原生侧栏分区**：分类完成后，worker 用 Codex 自带的 app-server JSON-RPC 创建/复用同名 Thread Section，把会话移动到该分区，并将 `nativeSectionId` 写入插件状态。重跑是幂等的；在 Codex 原生界面手工拖动/移出后，下一次同步会识别并尊重该手工选择（`method: native-manual`）。
 - **自动、克制地归类**：`Stop` hook 只负责快速入队（立即返回，不阻塞对话）；独立后台 worker 读取会话 → 模型分类 → 更新本地分组。已归组的会话不会在后续轮次反复调用模型。
 - **先复用，再新建**：模型先看到所有现有分组；适配就复用，确属新主题才创建。提示词要求模型用当前语言命名。
 - **首次启用一次性回填**：第一次 worker 激活（首次 Stop 或手动 `init`）时扫描 Codex 已有历史，将至少包含一条真人消息的会话分类入组；之后每新增 **15** 个会话自动巡检一次，计数跨重启保留。
@@ -20,7 +21,7 @@
 
 要求：
 
-- 支持插件与 hooks 的 Codex（本机验证：Codex Desktop `26.1117.41037`、`codex-cli 0.171.0-alpha.13`，Windows）。
+- 支持插件、hooks 与原生 Thread Sections 的 Codex（本机验证：Codex Desktop `26.1209.4107.0`、`codex-cli 0.177.3`，Windows）。旧的、没有 `threadSection/*` 的版本仍会保留本地分组，但界面只能通过技能/CLI查看。
 - 一个在 Codex 中可用的模型连接（OpenAI GPT / ChatGPT 登录，或用户自己配置的其它 provider）。插件本身不保存任何 API Key。
 - Windows 启动器自动寻找 Codex 自带的 Node 运行时；macOS/Linux 需要 `node` 22 或更高版本在 `PATH`，且能运行 `codex` 命令。
 
@@ -72,6 +73,7 @@ $g = "<plugin-root>\bin\grouper.cmd"
 & $g language ja            # 立即切换插件语言
 & $g backfill               # 立即完整巡检一次
 & $g classify 01a2          # 立即分类一个尚未处理的会话
+& $g sync-native            # 按本地分组重新同步原生侧栏分区（幂等）
 ```
 
 非 Windows：`node "<plugin-root>/bin/grouper.mjs" status` 等。
@@ -87,8 +89,9 @@ Codex 完成一轮
             3. 读取 rollout：仅 UserMessage / final_answer
             4. codex exec --ephemeral --sandbox read-only --color never -C <empty cwd> [-m <当前模型>] -o <tmp> -
                  使用用户自己的 Codex 配置、登录/密钥、provider、GPT 模型
-            5. 解析 JSON → 复用/新建本地分组 → 写 state.json / events.ndjson
-            6. 每新增 15 个会话触发一次巡检；手工 protected 的会话跳过
+            5. 解析 JSON → 复用/新建分组 → 写 state.json / events.ndjson
+            6. app-server（官方 RPC）→ threadSection/create|update → thread/section/move
+            7. 每新增 15 个会话触发一次巡检；手工 protected 的会话跳过
 ```
 
 - 子进程带 `CODEX_AUTO_GROUPER_CHILD=1`，所以它不会再触发本插件 hook，不会递归分类；`--ephemeral` 让分类调用本身不写入 Codex 会话历史。
@@ -116,25 +119,27 @@ Codex 完成一轮
   "maxAttempts": 2,
   "maxConversationChars": 6000,
   "backfillLimit": 0,
-  "auditLog": true
+  "auditLog": true,
+  "nativeSections": true
 }
 ```
 
 - `model` 留空表示使用 Stop 事件里的当前会话模型；也可显式写某个 Codex 可用模型。
 - `reasoningEffort` 可选覆盖；留空沿用 Codex 配置。`codexExecutable` 留空自动寻找 Codex 应用自带 CLI 或 `CODEX_CLI_PATH`。
-- `maxConversationChars`（600–30000）、`timeoutMs`（5000–600000）、`maxAttempts`（1–5）、`backfillLimit`（0 为全部）。
+- `maxConversationChars`（600–30000）、`timeoutMs`（5000–600000）、`maxAttempts`（1–5）、`backfillLimit`（0 为全部）、`nativeSections`（默认 `true`；设为 `false` 只保留本地/技能分组，不写 Codex 原生分区）。
 - 状态目录：Windows 且存在 `D:\dsh-home` 时为 `D:\dsh-home\data\codex-auto-session-grouper`；否则 `$CODEX_HOME/auto-session-grouper`（未设 `CODEX_HOME` 时 `~/.codex/auto-session-grouper`）。环境变量 `CODEX_AUTO_GROUPER_DATA_DIR` 可覆盖。
 
 ## 数据与隐私
 
-- `state.json`：安装时间、语言检测结果、计数器、分组（id/名称/主题/图标/颜色）和每会话元数据（标题、cwd、rollout 路径、状态、方法、尝试次数、错误摘要）。`state.json.bak` 是自动备份。
+- `state.json`：安装时间、语言检测结果、计数器、分组（id/名称/主题/图标/颜色/`nativeSectionId`）、每会话元数据（标题、cwd、rollout 路径、状态、方法、尝试次数、错误摘要、`nativeSectionId`）和 `lastNativeSync` 同步摘要。`state.json.bak` 是自动备份。
 - `events.ndjson`：只记录 `plugin_started`、`language_selected`、`new_conversation_counted`、`session_grouped`、`classifier_fallback`、`sweep_*` 等元数据事件与截短错误；不写会话正文或 prompt。
 - 摘要会发送给**用户自己在 Codex 里配置的模型提供方**，与正常使用 Codex 的信任边界一致；插件没有额外服务器，不发遥测，不保存任何 API Key。
+- 原生分组通过官方 app-server RPC 写入 Codex 自己的分区表与会话分区字段，不直接拼 SQL，不改 rollout 对话正文。工作目录、标题与消息内容仍归 Codex 管理；插件只保存分类摘要和元数据。
 - 生产数据固定在本机状态目录，不写入 `C:\Users\...\AppData` 缓存；安装后 Codex 自己会把插件复制/缓存到它的插件目录。
 
 ## 限制
 
-- Codex 没有 DSH `dsh-session-grove` 那样可被第三方写入的原生自由分组侧栏；当前版本通过技能和 CLI 查看分组，不改变 Codex 桌面端的原生侧栏/项目视图。
+- 原生 Thread Sections 是 Codex 桌面端较新的能力；旧版本没有对应 RPC 时，`lastNativeSync.ok` 会为 `false` 并记录错误，本地分组仍可用。桌面端会缓存会话列表，首次写入或从外部 app-server 更新后，当前窗口可能要到下一次刷新/重启 Codex 才显示；可以运行 `sync-native` 幂等重同步。Codex 自己的“项目”视图与 Thread Sections 是两套 UI，本插件不修改项目，只管理会话分区。
 - 模型分类质量取决于模型和会话首轮信息量；已归组的会话不会因后续话题变化自动搬家（与 DSH 版语义一致）。
 - Codex rollout 格式由 Codex 控制，插件只读并针对当前 `event_msg/item_completed` 格式做了稳健回退；未来格式变化可能需要更新。子代理内部会话不作为普通用户会话处理（Stop hook 主会话事件；`SubagentStop` 未注册）。
 - 首次回填对每个历史会话做一次模型调用，历史多时耗时/额度会相应增加；可设 `backfillLimit` 限制首次数量，或改手动 `backfill`。
@@ -147,6 +152,6 @@ Codex 完成一轮
 node --test test
 ```
 
-测试使用隔离临时目录，不依赖真实 GPT 配额：覆盖 rollout 仅取真人/最终回答、首次语言检测持久化、首次回填、复用分组、GPT 模型名透传、调用失败→确定性多语兜底、手工移动/取消保护、15 个新增阈值巡检、插件清单/hook/marketplace 一致性。真实模型连通性用本机 `codex exec` 单独验证。
+测试使用隔离临时目录，不依赖真实 GPT 配额：覆盖 rollout 仅取真人/最终回答、首次语言检测持久化、首次回填、复用分组、GPT 模型名透传、调用失败→确定性多语兜底、手工移动/取消保护、原生分区创建/复用/重命名、原生分配同步、原生界面手工移动的采纳、15 个新增阈值巡检、插件清单/hook/marketplace 一致性。真实模型连通性用本机 `codex exec` 单独验证；真实原生侧栏用本机 Codex app-server 验证。
 
 MIT License © 2026 YG · https://github.com/raccoon0v0/codex-auto-session-grouper

@@ -19,6 +19,7 @@ export function createInitialState(now = () => new Date()) {
     languageFallback: false,
     languageDetectedAt: null,
     groups: [],
+    lastNativeSync: null,
     initialized: false,
     initializedAt: null,
     lastBackfillAt: null,

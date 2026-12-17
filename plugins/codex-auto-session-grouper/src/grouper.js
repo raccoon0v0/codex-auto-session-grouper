@@ -13,6 +13,7 @@ import {
   sessionIdOfFile,
 } from './codex-sessions.js'
 import { runCodexClassification } from './codex-classifier.js'
+import { CodexAppServerClient } from './native-sections.js'
 import {
   FALLBACK_LANGUAGE,
   INITIALIZED_LABELS,
@@ -49,6 +50,7 @@ export class CodexGrouper {
     codexHome,
     classifier,
     languageCandidates,
+    nativeClientFactory,
     now = () => new Date(),
     log = () => {},
   } = {}) {
@@ -60,6 +62,7 @@ export class CodexGrouper {
     this.store = new StateStore({ dir: this.config.stateDir, now })
     this.audit = new AuditLog({ filePath: path.join(this.config.stateDir, 'events.ndjson'), enabled: this.config.auditLog, now })
     this.classify = typeof classifier === 'function' ? classifier : runCodexClassification
+    this.nativeClientFactory = typeof nativeClientFactory === 'function' ? nativeClientFactory : null
     this.languageCandidates = typeof languageCandidates === 'function'
       ? languageCandidates
       : () => (detectEnvironmentLanguage ? environmentCandidates() : [])
@@ -368,6 +371,134 @@ export class CodexGrouper {
     return stats
   }
 
+  /**
+   * Mirror local topic groups into Codex's native Thread Sections using the
+   * official app-server protocol. Local state stays authoritative for
+   * classification; native section assignments that differ from our last
+   * synced value are treated as manual choices made in the Codex UI.
+   */
+  async syncNativeSections() {
+    await this.ensureLoaded()
+    if (this.config.nativeSections === false) return { ok: true, disabled: true }
+    const initial = this.store.snapshot()
+    if (!initial.groups.length && !Object.keys(initial.sessions).length) return { ok: true, noop: true }
+    let client = null
+    let phase = 'connect'
+    try {
+      client = this.nativeClientFactory ? await this.nativeClientFactory() : new CodexAppServerClient({
+        env: { ...this.env, CODEX_HOME: this.codexHome },
+        timeoutMs: Math.min(this.config.timeoutMs, 30000),
+      })
+      if (typeof client.connect === 'function') await client.connect()
+      phase = 'list sections'
+      const existing = [...await client.listSections()]
+      const snapshot = this.store.snapshot()
+      const claimed = new Set(snapshot.groups.map((group) => group.nativeSectionId).filter(Boolean))
+      const mapping = new Map()
+      let sectionsCreated = 0
+      let sectionsUpdated = 0
+
+      for (const group of snapshot.groups) {
+        phase = `section ${group.name}`
+        let section = group.nativeSectionId ? existing.find((item) => item.id === group.nativeSectionId) : null
+        if (!section) {
+          // Adopt an existing same-name user section (except the built-in
+          // Pinned section) so reinstalling never creates duplicates.
+          section = existing.find((item) => item.name === group.name && item.name !== 'Pinned' && !claimed.has(item.id)) ?? null
+        }
+        const appearance = nativeAppearance(group)
+        if (!section) {
+          section = await client.createSection(group.name, appearance)
+          existing.push(section)
+          sectionsCreated += 1
+        } else if (section.name !== group.name || !sameAppearance(section.appearance, appearance)) {
+          const updated = await client.updateSection(section.id, group.name, appearance)
+          Object.assign(section, updated ?? { id: section.id, name: group.name, appearance })
+          sectionsUpdated += 1
+        }
+        mapping.set(group.id, section.id)
+        claimed.add(section.id)
+      }
+      const groupBySection = new Map()
+      for (const group of snapshot.groups) groupBySection.set(mapping.get(group.id), group)
+
+      phase = 'read native thread assignments'
+      const ids = Object.keys(snapshot.sessions)
+      const remoteThreads = new Map()
+      if (ids.length && typeof client.listThreadsById === 'function') {
+        for (const thread of await client.listThreadsById(ids)) remoteThreads.set(thread.id, thread)
+      }
+      const updates = new Map()
+      let threadsMoved = 0
+      let threadsCleared = 0
+      let manualAdopted = 0
+      const at = nowIso(this.now)
+
+      for (const [sessionId, record] of Object.entries(snapshot.sessions)) {
+        const hadNative = Object.prototype.hasOwnProperty.call(record, 'nativeSectionId')
+        const remote = remoteThreads.get(sessionId)
+        const remoteId = remote ? (remote.section?.id ?? null) : null
+        if (hadNative && remote && remoteId !== record.nativeSectionId) {
+          // Someone moved this thread with the native Codex UI since our last
+          // sync. Adopt that choice instead of fighting it.
+          const owner = remoteId ? groupBySection.get(remoteId) : null
+          if (owner) {
+            record.status = 'grouped'
+            record.method = 'native-manual'
+            record.groupId = owner.id
+            record.groupName = owner.name
+            delete record.error
+          } else {
+            record.status = 'preserved'
+            record.method = 'native-manual'
+            delete record.groupId
+            delete record.groupName
+            delete record.createdGroupName
+          }
+          record.nativeSectionId = remoteId
+          record.updatedAt = at
+          updates.set(sessionId, structuredClone(record))
+          manualAdopted += 1
+          continue
+        }
+        if (record.method === 'native-manual') continue
+        let target
+        if (record.status === 'grouped' && record.groupId) {
+          target = mapping.get(record.groupId)
+          if (!target) continue
+        } else if (record.status === 'preserved') {
+          target = null
+        } else continue
+        if (hadNative && record.nativeSectionId === target) continue
+        phase = `move ${sessionId}`
+        await client.moveThread(sessionId, target)
+        record.nativeSectionId = target
+        updates.set(sessionId, structuredClone(record))
+        if (target === null) threadsCleared += 1
+        else threadsMoved += 1
+      }
+
+      const summary = { ok: true, at, sections: mapping.size, sectionsCreated, sectionsUpdated, threadsMoved, threadsCleared, manualAdopted }
+      await this.store.update((state) => {
+        for (const group of state.groups) if (mapping.has(group.id)) group.nativeSectionId = mapping.get(group.id)
+        for (const [sessionId, record] of updates) if (state.sessions[sessionId]) state.sessions[sessionId] = record
+        state.lastNativeSync = summary
+      })
+      await this.audit.write('native_sections_synced', summary)
+      return summary
+    } catch (error) {
+      const message = `${phase}: ${safeErrorMessage(error, 400)}`
+      await this.store.update((state) => {
+        state.lastNativeSync = { ok: false, at: nowIso(this.now), error: message }
+      }).catch(() => {})
+      await this.audit.write('native_sync_failed', { error: message }).catch(() => {})
+      this.log(`native sidebar sync failed: ${message}`)
+      return { ok: false, error: message }
+    } finally {
+      if (client && typeof client.close === 'function') await client.close().catch(() => {})
+    }
+  }
+
   /** Must be called while holding the worker lock. */
   async processQueue() {
     await this.ensureLoaded()
@@ -442,6 +573,7 @@ export class CodexGrouper {
       const stats = await this.backfill('every-15', { recordSweep: true })
       await this.audit.write('periodic_sweep_complete', stats)
     }
+    await this.syncNativeSections()
   }
 
   async runWorker() {
@@ -488,6 +620,7 @@ export class CodexGrouper {
       supportedLanguages: [...SUPPORTED_LANGUAGES],
       fallbackLanguage: FALLBACK_LANGUAGE,
       summary: formatStatusSummary(language, stats),
+      nativeSync: state.lastNativeSync ?? null,
       groups: state.groups.map((group) => ({ ...group, count: records.filter((entry) => entry.groupId === group.id).length })),
       status: {
         initialized: stats.initialized,
@@ -540,7 +673,7 @@ export class CodexGrouper {
           filePath = session.filePath
         }
       }
-      return this.store.update((state) => {
+      const result = await this.store.update((state) => {
         let group = this.findGroup(state.groups, groupRef)
         let created = false
         if (!group) {
@@ -567,6 +700,8 @@ export class CodexGrouper {
         delete state.sessions[ref.id].error
         return { ok: true, sessionId: ref.id, groupId: group.id, groupName: group.name, createdGroup: created, language }
       })
+      await this.syncNativeSections()
+      return result
     })
   }
 
@@ -575,7 +710,7 @@ export class CodexGrouper {
       await this.ensureLoaded()
       const ref = await this.findSessionRef(sessionRef)
       if (!ref || ref.ambiguous) throw new Error(ref?.ambiguous ? 'Session prefix is ambiguous' : 'Session not found')
-      return this.store.update((state) => {
+      const result = await this.store.update((state) => {
         const at = nowIso(this.now)
         const record = state.sessions[ref.id]
         if (!record) throw new Error('Session is not tracked yet')
@@ -587,6 +722,8 @@ export class CodexGrouper {
         record.updatedAt = at
         return { ok: true, sessionId: ref.id }
       })
+      await this.syncNativeSections()
+      return result
     })
   }
 
@@ -595,13 +732,15 @@ export class CodexGrouper {
       await this.ensureLoaded()
       const clean = normalizeGroupName(name)
       if (!clean) throw new Error('Group name is empty')
-      return this.store.update((state) => {
+      const result = await this.store.update((state) => {
         let existing = state.groups.find((group) => sameGroupName(group.name, clean))
         if (existing) return { ok: true, group: existing, existing: true }
         const group = { id: `g-${randomBytes(6).toString('hex')}`, name: clean, topic: 'general', icon: 'folder', color: 'blue', createdAt: nowIso(this.now), createdBy: 'user' }
         state.groups.push(group)
         return { ok: true, group, existing: false }
       })
+      await this.syncNativeSections()
+      return result
     })
   }
 
@@ -610,7 +749,7 @@ export class CodexGrouper {
       await this.ensureLoaded()
       const clean = normalizeGroupName(newName)
       if (!clean) throw new Error('Group name is empty')
-      return this.store.update((state) => {
+      const result = await this.store.update((state) => {
         const group = this.findGroup(state.groups, groupRef)
         if (!group) throw new Error('Group not found')
         group.name = clean
@@ -618,6 +757,8 @@ export class CodexGrouper {
         for (const record of Object.values(state.sessions)) if (record.groupId === group.id) record.groupName = clean
         return { ok: true, group }
       })
+      await this.syncNativeSections()
+      return result
     })
   }
 
@@ -626,6 +767,14 @@ export class CodexGrouper {
     const state = this.store.snapshot()
     return Object.entries(state.sessions).map(([id, record]) => ({ id, ...record }))
   }
+}
+
+function nativeAppearance(group) {
+  return { icon: typeof group.icon === 'string' && group.icon ? group.icon : 'folder', color: typeof group.color === 'string' && group.color ? group.color : 'blue' }
+}
+
+function sameAppearance(left, right) {
+  return Boolean(left && right && left.icon === right.icon && left.color === right.color)
 }
 
 function environmentCandidates() {

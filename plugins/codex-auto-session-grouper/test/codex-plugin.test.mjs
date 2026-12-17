@@ -63,6 +63,34 @@ async function queue(codexHome, stateDir, id, filePath) {
   return file
 }
 
+function fakeNativeClient() {
+  let sequence = 0
+  const builtinPinned = { id: '01984de2-8f74-7c91-a3b2-5c5e937cf318', name: 'Pinned', appearance: null }
+  return {
+    sections: [builtinPinned],
+    threads: new Map(),
+    async connect() {},
+    async listSections() { return this.sections.map((section) => ({ ...section })) },
+    async createSection(name, appearance) {
+      sequence += 1
+      const section = { id: `section-${sequence}`, name, appearance }
+      this.sections.push(section)
+      return { ...section }
+    },
+    async updateSection(sectionId, name, appearance) {
+      const section = this.sections.find((item) => item.id === sectionId)
+      section.name = name
+      section.appearance = appearance
+      return { ...section }
+    },
+    async moveThread(threadId, sectionId) { this.threads.set(threadId, sectionId ?? null); return {} },
+    async listThreadsById(ids) {
+      return ids.map((id) => ({ id, section: this.sections.find((section) => section.id === this.threads.get(id)) ?? null }))
+    },
+    async close() {},
+  }
+}
+
 test('rollout extraction keeps human prompts and final answers only', () => {
   const id = '11111111-1111-4111-8111-111111111111'
   const raw = rolloutLines({ id, prompt: '请帮我写一个 Codex 插件', answer: '已经完成插件代码与测试。' })
@@ -99,7 +127,8 @@ test('first activation detects language, backfills once, then new GPT-classified
       : { action: 'new', name: '开发与工具', topic: 'tech' }
   }
   const config = { stateDir, sweepEvery: 2, maxAttempts: 1 }
-  const grouper = new CodexGrouper({ config, codexHome, classifier, languageCandidates: () => [{ source: 'test:env', value: 'ja-JP' }] })
+  const native = fakeNativeClient()
+  const grouper = new CodexGrouper({ config, codexHome, classifier, nativeClientFactory: () => native, languageCandidates: () => [{ source: 'test:env', value: 'ja-JP' }] })
 
   const first = await grouper.runWorker()
   assert.equal(first.ok, true)
@@ -124,12 +153,18 @@ test('first activation detects language, backfills once, then new GPT-classified
   assert.equal(state.sessions[id1].legacy, true)
   assert.equal(state.sessions[id1].counted, false)
   assert.equal(state.sessions[id1].method, 'llm')
+  assert.equal(report.nativeSync.ok, true)
+  assert.equal(report.nativeSync.sections, 1)
+  assert.equal(report.groups[0].nativeSectionId, state.sessions[id1].nativeSectionId)
+  assert.equal(native.threads.get(id1), state.sessions[id1].nativeSectionId)
+  assert.equal(native.sections.some((section) => section.name === 'Pinned'), true)
+  assert.equal(native.sections.length, 2)
 
   const persisted = await grouper.runWorker()
   assert.equal(persisted.ok, true)
   assert.equal(calls.length, 1, 'already grouped sessions are not classified again')
   // A later environment change cannot override the persisted first-run language.
-  const reopened = new CodexGrouper({ config, codexHome, classifier, languageCandidates: () => [{ source: 'test:other', value: 'de-DE' }] })
+  const reopened = new CodexGrouper({ config, codexHome, classifier, nativeClientFactory: () => native, languageCandidates: () => [{ source: 'test:other', value: 'de-DE' }] })
   assert.equal((await reopened.getStatus()).language, 'ja')
 
   const file2 = await addSession(codexHome, { id: id2, prompt: '继续优化这个代码仓库的插件接口', answer: '接口已经优化。', title: '插件接口优化', model: 'gpt-5-codex' })
@@ -147,11 +182,13 @@ test('first activation detects language, backfills once, then new GPT-classified
   assert.equal(state.sessions[id2].legacy, false)
   assert.equal(state.sessions[id2].counted, true)
   assert.equal(state.sessions[id2].groupId, state.sessions[id1].groupId)
+  assert.equal(state.sessions[id2].nativeSectionId, state.sessions[id1].nativeSectionId)
 
   const moved = await reopened.moveSession(id1.slice(0, 8), '个人项目')
   assert.equal(moved.ok, true)
   assert.equal(moved.createdGroup, true)
   assert.equal(moved.groupName, '个人项目')
+  assert.equal(native.threads.get(id1), native.sections.find((section) => section.name === '个人项目').id)
   const ungrouped = await reopened.ungroupSession(id2.slice(0, 8))
   assert.equal(ungrouped.ok, true)
 
@@ -172,6 +209,22 @@ test('first activation detects language, backfills once, then new GPT-classified
   assert.equal(report.status.sweepCount, 2)
   assert.equal(report.status.preserved, 1)
   assert.equal(report.status.grouped, 2)
+  assert.equal(native.threads.get(id2), null)
+  assert.equal(native.sections.find((section) => section.name === '开发与工具').id, state.sessions[id3].nativeSectionId)
+  assert.equal(state.groups.every((group) => typeof group.nativeSectionId === 'string'), true)
+  assert.equal(report.nativeSync.ok, true)
+
+  // A later move made directly in Codex's native UI wins over the plugin.
+  native.threads.set(id3, '01984de2-8f74-7c91-a3b2-5c5e937cf318')
+  const adopted = await reopened.syncNativeSections()
+  assert.equal(adopted.ok, true)
+  assert.equal(adopted.manualAdopted, 1)
+  assert.equal(adopted.threadsMoved, 0)
+  state = JSON.parse(await readFile(path.join(stateDir, 'state.json'), 'utf8'))
+  assert.equal(state.sessions[id3].status, 'preserved')
+  assert.equal(state.sessions[id3].method, 'native-manual')
+  assert.equal(state.sessions[id3].groupId, undefined)
+  assert.equal(native.threads.get(id3), '01984de2-8f74-7c91-a3b2-5c5e937cf318')
   const audit = await readFile(path.join(stateDir, 'events.ndjson'), 'utf8')
   assert.match(audit, /"event":"language_selected"/)
   assert.match(audit, /"event":"session_grouped"/)
@@ -185,7 +238,7 @@ test('unsupported locale falls back to English; model failure uses localized det
   const id = '44444444-4444-4444-8444-444444444444'
   await addSession(codexHome, { id, prompt: 'Please fix this plugin bug and the Python code error', answer: 'The code fix is ready.' })
   const grouper = new CodexGrouper({
-    config: { stateDir, maxAttempts: 1 },
+    config: { stateDir, maxAttempts: 1, nativeSections: false },
     codexHome,
     classifier: async () => { throw new Error('model route unavailable in this test') },
     languageCandidates: () => [{ source: 'test:env', value: 'ko-KR' }],

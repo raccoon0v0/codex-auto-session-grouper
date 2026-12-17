@@ -32,6 +32,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxConversationChars: 6000,
   backfillLimit: 0,
   auditLog: true,
+  nativeSections: true,
 })
 
 const nonEmptyString = (value, fallback) => (typeof value === 'string' && value.trim() ? value.trim() : fallback)
@@ -53,5 +54,6 @@ export function normalizeConfig(raw = {}) {
     maxConversationChars: integerInRange(v.maxConversationChars, DEFAULT_CONFIG.maxConversationChars, 600, 30000),
     backfillLimit: integerInRange(v.backfillLimit, DEFAULT_CONFIG.backfillLimit, 0, 100000),
     auditLog: v.auditLog !== false,
+    nativeSections: v.nativeSections !== false,
   }
 }

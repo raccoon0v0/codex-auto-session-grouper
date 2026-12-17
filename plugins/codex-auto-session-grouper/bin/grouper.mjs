@@ -13,6 +13,7 @@ Usage:
   grouper status [--json]              Localized status, language and groups
   grouper init                         First-run language detection + backfill + queued items
   grouper backfill                     Reconcile all ungrouped Codex sessions now
+  grouper sync-native                  Create native Codex sidebar sections and mirror assignments
   grouper groups [--json]              List groups and conversation counts
   grouper sessions [--group NAME] [--json]
                                        List tracked sessions (id, title, group, status)
@@ -79,6 +80,7 @@ try {
     else {
       process.stdout.write(`${report.summary}\n\n`)
       printGroups(report.groups)
+      if (report.nativeSync) process.stdout.write(`Native sidebar sync: ${report.nativeSync.ok ? 'ok' : 'failed'}${report.nativeSync.sections ? ` · ${report.nativeSync.sections} sections` : ''}${report.nativeSync.error ? ` · ${report.nativeSync.error}` : ''}\n`)
     }
   } else if (command === 'init') {
     const result = await grouper.runWorker()
@@ -88,14 +90,22 @@ try {
     else {
       process.stdout.write(`${report.summary}\n\n`)
       printGroups(report.groups)
+      if (report.nativeSync) process.stdout.write(`Native sidebar sync: ${report.nativeSync.ok ? 'ok' : 'failed'}${report.nativeSync.sections ? ` · ${report.nativeSync.sections} sections` : ''}${report.nativeSync.error ? ` · ${report.nativeSync.error}` : ''}\n`)
     }
+  } else if (command === 'sync-native') {
+    const result = await grouper.syncNativeSections()
+    if (json) printJson(result)
+    else if (result.ok === false) process.stderr.write(`Native sync failed: ${result.error}\n`)
+    else process.stdout.write(`Native sidebar synced: ${result.sections ?? 0} sections; moved ${result.threadsMoved ?? 0}, cleared ${result.threadsCleared ?? 0}, created ${result.sectionsCreated ?? 0}.\n`)
+    if (!result.ok) process.exitCode = 1
   } else if (command === 'backfill') {
     const before = await grouper.getStatus()
     const result = !before.status.initialized ? await grouper.runWorker() : await withLock(config.stateDir, async () => {
       await grouper.ensureLoaded()
       await grouper.ensureLanguage()
       const stats = await grouper.backfill('manual', { recordSweep: true })
-      return { ok: true, stats }
+      const native = await grouper.syncNativeSections()
+      return { ok: true, stats, native }
     })
     if (json) printJson(result)
     else process.stdout.write(`Backfill complete: classified ${result.stats?.classified ?? 0}, failed ${result.stats?.failed ?? 0}.\n`)
@@ -151,6 +161,7 @@ try {
     })
     if (json) printJson(result)
     else process.stdout.write(result.skipped ? `Session is already handled.\n` : `Classified → ${result.groupName} (${result.method}).\n`)
+    if (result.ok && !result.skipped) await grouper.syncNativeSections()
   } else if (command === 'language') {
     const requestedRaw = rest[0]
     if (!requestedRaw) {
