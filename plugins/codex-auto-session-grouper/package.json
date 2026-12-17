@@ -1,0 +1,15 @@
+{
+  "name": "codex-auto-session-grouper",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Codex plugin that automatically groups conversations by topic through the user's own configured Codex model connection.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test",
+    "status": "node bin/grouper.mjs status"
+  }
+}

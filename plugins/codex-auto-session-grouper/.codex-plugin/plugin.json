@@ -1,0 +1,42 @@
+{
+  "name": "codex-auto-session-grouper",
+  "version": "1.0.0",
+  "description": "Automatically groups Codex conversations by topic using the model and provider already configured in Codex, including OpenAI GPT models. Reuses groups first, backfills once, reconciles every 15 new chats, and keeps manual choices protected.",
+  "author": {
+    "name": "YG",
+    "url": "https://github.com/raccoon0v0"
+  },
+  "homepage": "https://github.com/raccoon0v0/codex-auto-session-grouper",
+  "repository": "https://github.com/raccoon0v0/codex-auto-session-grouper",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "codex-plugin",
+    "session-management",
+    "automatic-grouping",
+    "openai",
+    "gpt",
+    "productivity",
+    "i18n"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Automatic Session Grouping",
+    "shortDescription": "Sort Codex conversations into topic groups",
+    "longDescription": "A local-first grouping layer for Codex conversations. After a new session's first completed turn, the plugin asks the Codex model already configured in your profile (for example an OpenAI GPT model) to classify it into a reusable topic group. It creates a group only when needed, backfills existing sessions once, reconciles every 15 new chats, localizes metadata and fallback names in five languages, and never moves sessions you place or ungroup manually.",
+    "developerName": "YG",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Write"],
+    "websiteURL": "https://github.com/raccoon0v0/codex-auto-session-grouper",
+    "composerIcon": "./assets/icon-180.png",
+    "logo": "./assets/icon-180.png",
+    "defaultPrompt": [
+      "Show my Codex session groups",
+      "Organize my Codex sessions by topic",
+      "Where was my conversation about plugins grouped?"
+    ],
+    "brandColor": "#4D6BFE",
+    "screenshots": []
+  }
+}

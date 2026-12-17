@@ -1,0 +1,17 @@
+{
+  "name": "raccoon0v0",
+  "plugins": [
+    {
+      "name": "codex-auto-session-grouper",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-auto-session-grouper"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

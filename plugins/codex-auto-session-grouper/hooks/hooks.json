@@ -1,0 +1,18 @@
+{
+  "description": "Queue new Codex sessions for automatic topic grouping after their first completed turn. Classification runs in a detached worker through the user's own Codex model connection.",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/stop.mjs\"",
+            "commandWindows": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${PLUGIN_ROOT}/hooks/stop.ps1\"",
+            "timeout": 20,
+            "statusMessage": "Checking session grouping"
+          }
+        ]
+      }
+    ]
+  }
+}
