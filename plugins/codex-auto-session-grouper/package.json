@@ -1,6 +1,6 @@
 {
   "name": "codex-auto-session-grouper",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Codex plugin that automatically groups conversations into native sidebar Thread Sections through the user's own configured Codex model connection.",

@@ -1,7 +1,7 @@
 {
   "name": "codex-auto-session-grouper",
-  "version": "1.1.0",
-  "description": "Automatically groups Codex conversations into native sidebar Thread Sections using the model and provider already configured in Codex, including OpenAI GPT models. Reuses groups first, backfills once, reconciles every 15 new chats, and keeps manual choices protected.",
+  "version": "1.1.1",
+  "description": "Automatically groups Codex conversations into native sidebar Thread Sections, or reversible group-title prefixes on local profiles, using the model and provider already configured in Codex, including OpenAI GPT models.",
   "author": {
     "name": "YG",
     "url": "https://github.com/raccoon0v0"
@@ -25,7 +25,7 @@
   "interface": {
     "displayName": "Automatic Session Grouping",
     "shortDescription": "Organize Codex chats into native sections",
-    "longDescription": "Automatically sorts Codex conversations into real native sidebar Thread Sections. After a new session's first completed turn, the plugin asks the Codex model already configured in your profile (for example an OpenAI GPT model) to classify it into a reusable topic group, then creates or updates native sections through Codex's official app-server RPC. It backfills existing sessions once, reconciles every 15 new chats, localizes metadata and fallback names in five languages, and protects manual moves or ungroups.",
+    "longDescription": "Automatically sorts Codex conversations into real native sidebar Thread Sections. After a new session's first completed turn, the plugin asks the Codex model already configured in your profile (for example an OpenAI GPT model) to classify it into a reusable topic group, then creates or updates native sections through Codex's official app-server RPC. On unauthenticated or custom-provider profiles where Codex hides custom sections, it maintains reversible group-name prefixes in native thread titles so Recents stays visibly organized. It backfills once, reconciles every 15 new chats, localizes into five languages, and protects manual moves or ungroups.",
     "developerName": "YG",
     "category": "Productivity",
     "capabilities": ["Interactive", "Write"],

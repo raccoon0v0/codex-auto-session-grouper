@@ -432,7 +432,62 @@ export class CodexGrouper {
       let threadsMoved = 0
       let threadsCleared = 0
       let manualAdopted = 0
+      let titlesPrefixed = 0
+      let titlesRestored = 0
       const at = nowIso(this.now)
+
+      // Codex Desktop currently renders custom Thread Sections only for an
+      // authenticated account. On local/custom-provider profiles the native
+      // sections are still persisted, but hidden by the UI. In auto mode add a
+      // reversible group prefix to native thread titles so the grouping is
+      // visible there too. Authenticated GPT/ChatGPT profiles keep clean titles
+      // and see real native sections instead.
+      let account = null
+      try {
+        if (typeof client.readAccount === 'function') account = (await client.readAccount())?.account ?? null
+      } catch {
+        account = null
+      }
+      const prefixTitles = this.config.titlePrefixes === true || (this.config.titlePrefixes === 'auto' && !account)
+
+      const syncTitle = async (sessionId, record, remote) => {
+        const remoteName = typeof remote?.name === 'string' ? remote.name : null
+        const base = record.baseTitle ?? record.title ?? ''
+        const group = record.groupId ? snapshot.groups.find((entry) => entry.id === record.groupId) : null
+        let changed = false
+        if (prefixTitles && record.status === 'grouped' && group && base && typeof client.setThreadName === 'function') {
+          const desired = `【${group.name}】 ${base}`
+          if (!record.titlePrefixApplied) {
+            await client.setThreadName(sessionId, desired)
+            record.baseTitle = base
+            record.nativeTitle = desired
+            record.titlePrefixApplied = true
+            titlesPrefixed += 1
+            changed = true
+          } else if (record.nativeTitle !== desired) {
+            if (remoteName !== null && remoteName !== record.nativeTitle) {
+              // The user renamed the thread after our prefix; keep their title.
+              record.baseTitle = remoteName
+              record.titlePrefixApplied = false
+              changed = true
+            } else {
+              await client.setThreadName(sessionId, desired)
+              record.nativeTitle = desired
+              titlesPrefixed += 1
+              changed = true
+            }
+          }
+        } else if (record.titlePrefixApplied) {
+          if (base && typeof client.setThreadName === 'function' && (remoteName === null || remoteName === record.nativeTitle)) {
+            await client.setThreadName(sessionId, base)
+            titlesRestored += 1
+          }
+          record.titlePrefixApplied = false
+          record.nativeTitle = base
+          changed = true
+        }
+        return changed
+      }
 
       for (const [sessionId, record] of Object.entries(snapshot.sessions)) {
         const hadNative = Object.prototype.hasOwnProperty.call(record, 'nativeSectionId')
@@ -457,11 +512,15 @@ export class CodexGrouper {
           }
           record.nativeSectionId = remoteId
           record.updatedAt = at
+          await syncTitle(sessionId, record, remote)
           updates.set(sessionId, structuredClone(record))
           manualAdopted += 1
           continue
         }
-        if (record.method === 'native-manual') continue
+        if (record.method === 'native-manual') {
+          if (await syncTitle(sessionId, record, remote)) updates.set(sessionId, structuredClone(record))
+          continue
+        }
         let target
         if (record.status === 'grouped' && record.groupId) {
           target = mapping.get(record.groupId)
@@ -469,16 +528,20 @@ export class CodexGrouper {
         } else if (record.status === 'preserved') {
           target = null
         } else continue
-        if (hadNative && record.nativeSectionId === target) continue
-        phase = `move ${sessionId}`
-        await client.moveThread(sessionId, target)
-        record.nativeSectionId = target
-        updates.set(sessionId, structuredClone(record))
-        if (target === null) threadsCleared += 1
-        else threadsMoved += 1
+        let changed = false
+        if (!(hadNative && record.nativeSectionId === target)) {
+          phase = `move ${sessionId}`
+          await client.moveThread(sessionId, target)
+          record.nativeSectionId = target
+          changed = true
+          if (target === null) threadsCleared += 1
+          else threadsMoved += 1
+        }
+        if (await syncTitle(sessionId, record, remote)) changed = true
+        if (changed) updates.set(sessionId, structuredClone(record))
       }
 
-      const summary = { ok: true, at, sections: mapping.size, sectionsCreated, sectionsUpdated, threadsMoved, threadsCleared, manualAdopted }
+      const summary = { ok: true, at, sections: mapping.size, sectionsCreated, sectionsUpdated, threadsMoved, threadsCleared, manualAdopted, authenticated: Boolean(account), titlePrefixes: prefixTitles, titlesPrefixed, titlesRestored }
       await this.store.update((state) => {
         for (const group of state.groups) if (mapping.has(group.id)) group.nativeSectionId = mapping.get(group.id)
         for (const [sessionId, record] of updates) if (state.sessions[sessionId]) state.sessions[sessionId] = record

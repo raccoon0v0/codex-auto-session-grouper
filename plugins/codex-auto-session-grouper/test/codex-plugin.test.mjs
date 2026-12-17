@@ -69,7 +69,11 @@ function fakeNativeClient() {
   return {
     sections: [builtinPinned],
     threads: new Map(),
+    names: new Map(),
+    account: null,
     async connect() {},
+    async readAccount() { return { account: this.account, requiresOpenaiAuth: false } },
+    async setThreadName(threadId, name) { this.names.set(threadId, name) },
     async listSections() { return this.sections.map((section) => ({ ...section })) },
     async createSection(name, appearance) {
       sequence += 1
@@ -85,7 +89,7 @@ function fakeNativeClient() {
     },
     async moveThread(threadId, sectionId) { this.threads.set(threadId, sectionId ?? null); return {} },
     async listThreadsById(ids) {
-      return ids.map((id) => ({ id, section: this.sections.find((section) => section.id === this.threads.get(id)) ?? null }))
+      return ids.map((id) => ({ id, name: this.names.get(id) ?? null, section: this.sections.find((section) => section.id === this.threads.get(id)) ?? null }))
     },
     async close() {},
   }
@@ -159,6 +163,12 @@ test('first activation detects language, backfills once, then new GPT-classified
   assert.equal(native.threads.get(id1), state.sessions[id1].nativeSectionId)
   assert.equal(native.sections.some((section) => section.name === 'Pinned'), true)
   assert.equal(native.sections.length, 2)
+  assert.equal(report.nativeSync.authenticated, false)
+  assert.equal(report.nativeSync.titlePrefixes, true)
+  assert.equal(report.nativeSync.titlesPrefixed, 1)
+  assert.equal(state.sessions[id1].title, 'Codex 插件开发')
+  assert.equal(state.sessions[id1].nativeTitle, `【开发与工具】 ${state.sessions[id1].title}`)
+  assert.equal(native.names.get(id1), state.sessions[id1].nativeTitle)
 
   const persisted = await grouper.runWorker()
   assert.equal(persisted.ok, true)
@@ -225,6 +235,8 @@ test('first activation detects language, backfills once, then new GPT-classified
   assert.equal(state.sessions[id3].method, 'native-manual')
   assert.equal(state.sessions[id3].groupId, undefined)
   assert.equal(native.threads.get(id3), '01984de2-8f74-7c91-a3b2-5c5e937cf318')
+  assert.equal(state.sessions[id3].titlePrefixApplied, false)
+  assert.equal(native.names.get(id3), state.sessions[id3].title)
   const audit = await readFile(path.join(stateDir, 'events.ndjson'), 'utf8')
   assert.match(audit, /"event":"language_selected"/)
   assert.match(audit, /"event":"session_grouped"/)

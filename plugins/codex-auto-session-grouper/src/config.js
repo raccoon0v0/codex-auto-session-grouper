@@ -33,6 +33,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   backfillLimit: 0,
   auditLog: true,
   nativeSections: true,
+  titlePrefixes: 'auto',
 })
 
 const nonEmptyString = (value, fallback) => (typeof value === 'string' && value.trim() ? value.trim() : fallback)
@@ -55,5 +56,6 @@ export function normalizeConfig(raw = {}) {
     backfillLimit: integerInRange(v.backfillLimit, DEFAULT_CONFIG.backfillLimit, 0, 100000),
     auditLog: v.auditLog !== false,
     nativeSections: v.nativeSections !== false,
+    titlePrefixes: v.titlePrefixes === false || v.titlePrefixes === 'false' ? false : v.titlePrefixes === true || v.titlePrefixes === 'true' ? true : 'auto',
   }
 }

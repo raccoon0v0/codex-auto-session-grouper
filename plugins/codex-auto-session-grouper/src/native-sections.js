@@ -40,7 +40,7 @@ export class CodexAppServerClient {
       this.child = null
     })
     await this.request('initialize', {
-      clientInfo: { name: 'codex-auto-session-grouper', title: 'Codex Automatic Session Grouping', version: '1.1.0' },
+      clientInfo: { name: 'codex-auto-session-grouper', title: 'Codex Automatic Session Grouping', version: '1.1.1' },
       capabilities: { experimentalApi: false },
     })
     this.notify('initialized', {})
@@ -124,6 +124,14 @@ export class CodexAppServerClient {
 
   async moveThread(threadId, sectionId) {
     return this.request('thread/section/move', { threadId, sectionId: sectionId ?? null })
+  }
+
+  async setThreadName(threadId, name) {
+    return this.request('thread/name/set', { threadId, name })
+  }
+
+  async readAccount() {
+    return this.request('account/read', {})
   }
 
   async listThreadsById(ids) {
